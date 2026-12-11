@@ -531,6 +531,89 @@ public class InAppBrowser extends CordovaPlugin {
     }
 
     /**
+     * Log a render process exit (API 26+).
+     */
+    @TargetApi(Build.VERSION_CODES.O)
+    private void logRenderProcessGone(String which, android.webkit.RenderProcessGoneDetail detail) {
+        LOG.e(LOG_TAG, which + " WebView render process gone: didCrash=" + detail.didCrash()
+                + ", rendererPriorityAtExit=" + detail.rendererPriorityAtExit());
+    }
+
+    /**
+     * Remove a WebView whose render process is gone from the view hierarchy
+     * and destroy it. It must not be used any more.
+     */
+    private void destroyDeadWebView(WebView view) {
+        if (view.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) view.getParent()).removeView(view);
+        }
+        view.destroy();
+    }
+
+    /**
+     * The render process of an InAppBrowser WebView is gone. Destroy the
+     * WebView, close the dialog and tell JavaScript, so the app returns to
+     * its start screen instead of being killed.
+     */
+    private void onInAppRenderProcessGone(WebView view) {
+        destroyDeadWebView(view);
+        if (view != inAppWebView) {
+            // A stale WebView of an earlier dialog, nothing else to clean up.
+            return;
+        }
+        // inAppWebView keeps pointing to the destroyed WebView, so late calls
+        // from JavaScript (executeScript, close) end up as no-ops instead of
+        // NullPointerExceptions.
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (IllegalArgumentException e) {
+                LOG.w(LOG_TAG, "InAppBrowser dialog already detached");
+            }
+            dialog = null;
+        }
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", LOAD_ERROR_EVENT);
+            obj.put("code", "RENDER_PROCESS_GONE");
+            obj.put("message", "WebView render process gone");
+            sendUpdate(obj, true, PluginResult.Status.ERROR);
+            obj = new JSONObject();
+            obj.put("type", EXIT_EVENT);
+            sendUpdate(obj, false);
+        } catch (JSONException ex) {
+            LOG.d(LOG_TAG, "Should never happen");
+        }
+    }
+
+    /**
+     * Called through Cordova's PluginManager when the render process of the
+     * main app WebView is gone (API 26+). Without a plugin returning true,
+     * Android kills the app. Destroy the dead WebView and recreate the
+     * activity, which creates a new WebView and reloads the start page.
+     */
+    @TargetApi(Build.VERSION_CODES.O)
+    @Override
+    public boolean onRenderProcessGone(final WebView view, android.webkit.RenderProcessGoneDetail detail) {
+        if (view == inAppWebView) {
+            // Not expected (the InAppBrowserClient handles its own WebView).
+            logRenderProcessGone("InAppBrowser", detail);
+            onInAppRenderProcessGone(view);
+            return true;
+        }
+        logRenderProcessGone("Main", detail);
+        destroyDeadWebView(view);
+        // Tear down the InAppBrowser right away as well: it usually shares the
+        // dead renderer, and closeDialog() on activity destruction must not
+        // load about:blank into a dead WebView.
+        if (inAppWebView != null) {
+            onInAppRenderProcessGone(inAppWebView);
+        }
+        cordova.getActivity().recreate();
+        return true;
+    }
+
+    /**
      * Closes the dialog
      */
     public void closeDialog() {
@@ -1613,6 +1696,19 @@ public class InAppBrowser extends CordovaPlugin {
                 LOG.d(LOG_TAG, "Should never happen");
             }
             handler.cancel();
+        }
+
+        /**
+         * The render process of the WebView is gone (API 26+). This client is
+         * only attached to InAppBrowser WebViews, so handle it in any case:
+         * returning false would make Android kill the app.
+         */
+        @TargetApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+            logRenderProcessGone("InAppBrowser", detail);
+            onInAppRenderProcessGone(view);
+            return true;
         }
 
         /**
