@@ -383,6 +383,15 @@ public class InAppBrowser extends CordovaPlugin {
      * Stop listener.
      */
     public void onDestroy() {
+        // Don't wait for about:blank (see closeDialog), the activity is going away.
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (IllegalArgumentException e) {
+                LOG.w(LOG_TAG, "InAppBrowser dialog already detached on destroy");
+            }
+            dialog = null;
+        }
         closeDialog();
     }
 
@@ -539,7 +548,11 @@ public class InAppBrowser extends CordovaPlugin {
                     // NB: wait for about:blank before dismissing
                     public void onPageFinished(WebView view, String url) {
                         if (dialog != null && !cordova.getActivity().isFinishing()) {
-                            dialog.dismiss();
+                            try {
+                                dialog.dismiss();
+                            } catch (IllegalArgumentException e) {
+                                LOG.w(LOG_TAG, "InAppBrowser dialog already detached");
+                            }
                             dialog = null;
                         }
                     }
